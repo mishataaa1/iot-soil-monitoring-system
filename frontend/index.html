@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sensor Dashboard - Light Mode</title>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <h1>Dashboard</h1>
+
+        <div class="info-card-top">
+            <p><strong>Device ID:</strong> <span id="device_id_val">-</span></p>
+            <p><strong>Last Update:</strong> <span id="timestamp_val">-</span></p>
+            <p><strong>Raw Modbus Data (AWS):</strong> <span id="raw_modbus_from_aws">-</span></p>
+        </div>
+
+        <div class="controls-area">
+            <button id="refresh-data-button">Refresh Data</button>
+            <div id="error-message"></div>
+        </div>
+
+        <h2>Sensor Readings</h2>
+        <div class="sensor-values-grid">
+            <!-- Top row of 4 sensor cards -->
+            <div class="sensor-card">
+                <h3>Temperature</h3>
+                <p><span class="value" id="temperature_val">-</span> °C</p>
+            </div>
+            <div class="sensor-card">
+                <h3>Humidity</h3>
+                <p><span class="value" id="humidity_val">-</span> %</p>
+            </div>
+            <div class="sensor-card">
+                <h3>EC</h3>
+                <p><span class="value" id="conductivity_val">-</span> µS/cm</p>
+            </div>
+            <div class="sensor-card">
+                <h3>pH</h3>
+                <p><span class="value" id="pH_val">-</span></p>
+            </div>
+            <!-- Bottom row of 4 sensor cards -->
+            <div class="sensor-card">
+                <h3>Nitrogen (N)</h3>
+                <p><span class="value" id="nitrogen_val">-</span> mg/kg</p>
+            </div>
+            <div class="sensor-card">
+                <h3>Phosphorus (P)</h3>
+                <p><span class="value" id="phosphorus_val">-</span> mg/kg</p>
+            </div>
+            <div class="sensor-card">
+                <h3>Potassium (K)</h3>
+                <p><span class="value" id="potassium_val">-</span> mg/kg</p>
+            </div>
+            <div class="sensor-card">
+                <h3>Salinity</h3>
+                <p><span class="value" id="salt_val">-</span> mg/kg</p>
+            </div>
+        </div>
+
+        <div class="plant-care-section">
+            <div id="plant-selector-container">
+                <h2>Изберете растение:</h2>
+                <div id="plant-selector" class="plant-selector-grid">
+                    <!-- Plant buttons will be added here by JavaScript -->
+                </div>
+            </div>
+
+            <div id="suggestions-container">
+                <h2>Препоръки за <span id="selected-plant-name">вашето растение</span>:</h2>
+                <ul id="suggestions-list">
+                    <li class="no-suggestions">Изберете растение за да видите препоръки.</li>
+                </ul>
+            </div>
+        </div>
+
+    </div> <!-- end .container -->
+
+    <!-- Load the main script as a module -->
+        <script type="module" src="js/main.js"></script>
+
+</body>
+</html>

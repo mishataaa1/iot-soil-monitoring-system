@@ -1,0 +1,396 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'IoT Sensor Data Collection System - ESP32 with Modbus sensors storing data in DynamoDB'
+
+Parameters:
+  DeviceId:
+    Type: String
+    Default: 'esp-sensor-01'
+    Description: 'The IoT device/thing name'
+  
+  CertificatePem:
+    Type: String
+    Description: 'The certificate PEM content for the IoT device (paste the full certificate here)'
+    NoEcho: true
+
+Resources:
+  # DynamoDB Table for storing sensor data
+  SensorDataTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: SensorDataTable
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: device_id
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: device_id
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+      DeletionProtectionEnabled: false
+      TableClass: STANDARD
+
+  # IAM Role for IoT Rule to access DynamoDB
+  IoTRuleDynamoDBRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: IoTRuleDynamoDB
+      Path: /service-role/
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: iot.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: aws-iot-rule-StoreModbusSensorData-action-1-role-IoTRuleDynamoDB
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt SensorDataTable.Arn
+
+  # IAM Role for Lambda function
+  SensorLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: Sensor
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Description: 'Allows Lambda functions to call AWS services on your behalf.'
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: LambdaReadSensorDataTablePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:GetItem
+                  - dynamodb:BatchGetItem
+                Resource: !GetAtt SensorDataTable.Arn
+
+  # Lambda function to read sensor data
+  GetSensorDeviceDataFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: getSensorDeviceData
+      Runtime: nodejs20.x
+      Handler: index.handler
+      Role: !GetAtt SensorLambdaRole.Arn
+      Timeout: 3
+      MemorySize: 128
+      Environment:
+        Variables:
+          DYNAMODB_TABLE_NAME: !Ref SensorDataTable
+      Code:
+        ZipFile: |
+          // Import AWS SDK v3 clients
+          import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+          // Use lib-dynamodb for easier interaction with JavaScript objects
+          import { DynamoDBDocumentClient, QueryCommand } from "@aws-sdk/lib-dynamodb";
+
+          // Initialize the DynamoDB Client
+          const client = new DynamoDBClient({});
+          const docClient = DynamoDBDocumentClient.from(client);
+
+          // Get the DynamoDB table name from environment variables, with a fallback
+          const TABLE_NAME = process.env.DYNAMODB_TABLE_NAME || "SensorDataTable";
+
+          export const handler = async (event) => {
+              const T3_Lambda_request_received_time = new Date().toISOString(); // T3
+              console.log("LAMBDA_EVENT_RECEIVED:", JSON.stringify(event, null, 2));
+              console.log("T3_Lambda_request_received_time:", T3_Lambda_request_received_time);
+
+              const deviceIdFromPath = event.pathParameters?.deviceID;
+
+              if (!deviceIdFromPath) {
+                  console.log("Error: deviceID path parameter is missing from the event.");
+                  return {
+                      statusCode: 400,
+                      headers: {
+                          "Content-Type": "application/json",
+                          "Access-Control-Allow-Origin": "*" // Adjust CORS for production
+                      },
+                      body: JSON.stringify({ message: "Error: deviceID path parameter is missing." }),
+                  };
+              }
+              console.log("Received deviceID from path:", deviceIdFromPath);
+
+              const queryParams = {
+                  TableName: TABLE_NAME,
+                  KeyConditionExpression: "device_id = :did",
+                  ExpressionAttributeValues: {
+                      ":did": deviceIdFromPath,
+                  },
+                  ScanIndexForward: false,
+                  Limit: 1,
+              };
+              console.log("DynamoDB Query Parameters:", JSON.stringify(queryParams));
+
+              try {
+                  const T4_Lambda_pre_dynamo_query_time = new Date().toISOString(); // T4
+                  console.log("T4_Lambda_pre_dynamo_query_time:", T4_Lambda_pre_dynamo_query_time);
+
+                  const data = await docClient.send(new QueryCommand(queryParams));
+
+                  const T5_Lambda_post_dynamo_query_time = new Date().toISOString(); // T5
+                  console.log("T5_Lambda_post_dynamo_query_time:", T5_Lambda_post_dynamo_query_time);
+                  console.log("Data received from DynamoDB query:", JSON.stringify(data));
+
+                  let itemFromDynamoDB;
+
+                  if (data.Items && data.Items.length > 0) {
+                      itemFromDynamoDB = data.Items[0];
+                      console.log("Full item found in DynamoDB:", JSON.stringify(itemFromDynamoDB));
+                  } else {
+                      console.log("No items found in DynamoDB for device_id:", deviceIdFromPath);
+                  }
+
+                  if (itemFromDynamoDB && itemFromDynamoDB.payload) {
+                      // Extract the 'payload' object. It contains T1 (as 'timestamp') and T2 (as 'T2_IoTRule_process_time').
+                      const responseData = { ...itemFromDynamoDB.payload };
+
+                      // T2_IoTRule_process_time е вече в responseData от горния ред.
+                      // НЕ е нужно: responseData.T2_IoTRule_process_time = itemFromDynamoDB.T2_IoTRule_process_time; 
+                      // тъй като itemFromDynamoDB.T2_IoTRule_process_time (на топ ниво) е undefined.
+
+                      // Добавяме останалите Lambda времеви маркери
+                      responseData.T3_Lambda_request_received_time = T3_Lambda_request_received_time;
+                      responseData.T4_Lambda_pre_dynamo_query_time = T4_Lambda_pre_dynamo_query_time;
+                      responseData.T5_Lambda_post_dynamo_query_time = T5_Lambda_post_dynamo_query_time;
+              
+                      const T6_Lambda_response_sent_time = new Date().toISOString(); // T6
+                      responseData.T6_Lambda_response_sent_time = T6_Lambda_response_sent_time;
+
+                      console.log("SUCCESS: Returning extracted payload with all latency timestamps:", JSON.stringify(responseData));
+
+                      return {
+                          statusCode: 200,
+                          headers: {
+                              "Content-Type": "application/json",
+                              "Access-Control-Allow-Origin": "*"
+                          },
+                          body: JSON.stringify(responseData)
+                      };
+                  } else if (itemFromDynamoDB && !itemFromDynamoDB.payload) {
+                      console.log("NOT_FOUND_PAYLOAD: Item found, but 'payload' attribute is missing. Item:", JSON.stringify(itemFromDynamoDB));
+                      return {
+                          statusCode: 404,
+                          headers: {
+                              "Content-Type": "application/json",
+                              "Access-Control-Allow-Origin": "*"
+                          },
+                          body: JSON.stringify({ message: "Payload attribute not found for device." })
+                      };
+                  } else {
+                      console.log("NOT_FOUND_ITEM: No data for device_id:", deviceIdFromPath);
+                      return {
+                          statusCode: 404,
+                          headers: {
+                              "Content-Type": "application/json",
+                              "Access-Control-Allow-Origin": "*"
+                          },
+                          body: JSON.stringify({ message: "No data found for device." })
+                      };
+                  }
+              } catch (error) {
+                  console.error("ERROR_PROCESSING_REQUEST:", error);
+                  return {
+                      statusCode: 500,
+                      headers: {
+                          "Content-Type": "application/json",
+                          "Access-Control-Allow-Origin": "*"
+                      },
+                      body: JSON.stringify({
+                          error: "Internal server error",
+                          message: error.message
+                      })
+                  };
+              }
+          };
+
+  # IoT Thing
+  IoTThing:
+    Type: AWS::IoT::Thing
+    Properties:
+      ThingName: !Ref DeviceId
+
+  # IoT Certificate
+  IoTCertificate:
+    Type: AWS::IoT::Certificate
+    Properties:
+      Status: ACTIVE
+      CertificatePem: !Ref CertificatePem
+
+  # IoT Policy
+  IoTPolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: esp32_sensor_policy
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/${iot:ClientId}'
+          - Effect: Allow
+            Action: iot:Publish
+            Resource:
+              - !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/esp32/modbus_sensor_data'
+              - !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/esp32/initial_test'
+              - !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/esp32/loop_heartbeat'
+          - Effect: Allow
+            Action: iot:Subscribe
+            Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/sensor/${iot:ClientId}/commands'
+          - Effect: Allow
+            Action: iot:Receive
+            Resource: !Sub 'arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/sensor/${iot:ClientId}/data'
+
+  # Attach policy to certificate
+  PolicyPrincipalAttachment:
+    Type: AWS::IoT::PolicyPrincipalAttachment
+    Properties:
+      PolicyName: !Ref IoTPolicy
+      Principal: !GetAtt IoTCertificate.Arn
+
+  # Attach certificate to thing
+  ThingPrincipalAttachment:
+    Type: AWS::IoT::ThingPrincipalAttachment
+    Properties:
+      ThingName: !Ref IoTThing
+      Principal: !GetAtt IoTCertificate.Arn
+
+  # IoT Rule to store sensor data in DynamoDB
+  IoTRule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: StoreModbusSensorData
+      TopicRulePayload:
+        Sql: "SELECT device_id, timestamp, raw_modbus_response, timestamp() as T2_IoTRule_process_time FROM 'esp32/modbus_sensor_data'"
+        Description: 'Store Modbus sensor data from ESP32 to DynamoDB'
+        RuleDisabled: false
+        AwsIotSqlVersion: '2016-03-23'
+        Actions:
+          - DynamoDB:
+              TableName: !Ref SensorDataTable
+              RoleArn: !GetAtt IoTRuleDynamoDBRole.Arn
+              HashKeyField: device_id
+              HashKeyValue: '${device_id}'
+              HashKeyType: STRING
+              RangeKeyField: timestamp
+              RangeKeyValue: '${timestamp}'
+              RangeKeyType: STRING
+              PayloadField: payload
+
+  # API Gateway
+  SensorDataAPI:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: SensorDeviceDataApi
+      Description: 'API for accessing sensor data'
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  # API Gateway Resource
+  DevicesResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref SensorDataAPI
+      ParentId: !GetAtt SensorDataAPI.RootResourceId
+      PathPart: devices
+
+  # API Gateway Resource with device ID parameter
+  DeviceIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref SensorDataAPI
+      ParentId: !Ref DevicesResource
+      PathPart: '{deviceID}'
+
+  # API Gateway Method
+  GetDeviceDataMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref SensorDataAPI
+      ResourceId: !Ref DeviceIdResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GetSensorDeviceDataFunction.Arn}/invocations'
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseHeaders:
+            Access-Control-Allow-Origin: true
+
+  # Lambda permission for API Gateway
+  ApiGatewayLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt GetSensorDeviceDataFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${SensorDataAPI}/*/*/devices/{deviceID}'
+      StatementId: fdaf805e-93d3-56fd-9ad3-a828d3fb4fac
+
+  # API Gateway Deployment
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: GetDeviceDataMethod
+    Properties:
+      RestApiId: !Ref SensorDataAPI
+      StageName: prod
+
+Outputs:
+  DynamoDBTableName:
+    Description: 'Name of the DynamoDB table'
+    Value: !Ref SensorDataTable
+    Export:
+      Name: !Sub '${AWS::StackName}-DynamoDBTable'
+
+  IoTThingName:
+    Description: 'Name of the IoT Thing'
+    Value: !Ref IoTThing
+    Export:
+      Name: !Sub '${AWS::StackName}-IoTThing'
+
+  IoTCertificateArn:
+    Description: 'ARN of the IoT Certificate'
+    Value: !GetAtt IoTCertificate.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-IoTCertificate'
+
+  ApiGatewayUrl:
+    Description: 'API Gateway endpoint URL'
+    Value: !Sub 'https://${SensorDataAPI}.execute-api.${AWS::Region}.amazonaws.com/prod'
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiUrl'
+
+  LambdaFunctionArn:
+    Description: 'ARN of the Lambda function'
+    Value: !GetAtt GetSensorDeviceDataFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-LambdaFunction'
+
+  IoTEndpoint:
+    Description: 'IoT Core endpoint for device connection'
+    Value: !Sub '${AWS::AccountId}.iot.${AWS::Region}.amazonaws.com'
+    Export:
+      Name: !Sub '${AWS::StackName}-IoTEndpoint'
